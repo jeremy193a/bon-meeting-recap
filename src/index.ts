@@ -13,11 +13,17 @@ import { generateMeetingWord } from './services/word.js';
 import { processAudioToRecap } from './services/agy.js';
 import { compressAudio } from './services/audio.js';
 import {
-  authenticateOdooUser,
   pushMeetingToOdoo,
   signSessionToken,
   verifySessionToken,
 } from './services/odoo.js';
+import {
+  completeOdooTotp,
+  openTrustedDevice,
+  sealTrustedDevice,
+  startOdooLogin,
+  type OdooLoginResult,
+} from './services/odoo-login.js';
 import {
   deleteMeeting,
   getMeeting,
@@ -71,8 +77,71 @@ app.get('/api/auth/me', (c) => {
   });
 });
 
+const TRUSTED_DEVICE_COOKIE = 'bon_td';
+
 /**
- * Log in using Odoo credentials (Email + Password/API Key)
+ * Issues the app session cookie once Odoo has confirmed the user.
+ */
+async function completeLogin(c: Context, result: OdooLoginResult) {
+  if (result.status === 'mfa') {
+    return c.json({ success: false, requires2fa: true, challengeId: result.challengeId });
+  }
+  if (result.status === 'expired') {
+    return c.json({ error: 'Phiên xác thực 2 lớp đã hết hạn. Vui lòng đăng nhập lại.', restart: true }, 410);
+  }
+  if (result.status === 'invalid') {
+    return c.json({ error: result.message ?? 'Email hoặc mật khẩu Odoo không chính xác. Vui lòng thử lại.' }, 401);
+  }
+  if (result.status === 'error') {
+    return c.json({ error: result.message }, 503);
+  }
+
+  const odooUser = result.user;
+  const session: UserSession = {
+    uid: odooUser.id,
+    name: odooUser.name,
+    email: odooUser.email,
+    issuedAt: Date.now(),
+  };
+
+  // Set 30-day session cookie
+  setCookie(c, 'bon_session', signSessionToken(session), {
+    path: '/',
+    httpOnly: true,
+    secure: false, // works over http / tunnel https
+    sameSite: 'Lax',
+    maxAge: 30 * 24 * 60 * 60,
+  });
+
+  // Odoo trusts a remembered device for 90 days
+  if (result.trustedDeviceKey) {
+    setCookie(c, TRUSTED_DEVICE_COOKIE, sealTrustedDevice(odooUser.login, result.trustedDeviceKey), {
+      path: '/api/auth',
+      httpOnly: true,
+      secure: false,
+      sameSite: 'Lax',
+      maxAge: 90 * 24 * 60 * 60,
+    });
+  }
+
+  // Ensure user directory exists
+  await initStorage(odooUser.id);
+
+  console.log(`[Auth] Login successful: ${odooUser.name} (UID: ${odooUser.id})`);
+  return c.json({
+    success: true,
+    user: {
+      uid: odooUser.id,
+      name: odooUser.name,
+      email: odooUser.email,
+      companyName: odooUser.companyName,
+    },
+  });
+}
+
+/**
+ * Log in using Odoo credentials (Email + Password/API Key).
+ * Accounts with 2FA get a challenge id and continue at /api/auth/login/2fa.
  */
 app.post('/api/auth/login', async (c) => {
   try {
@@ -84,45 +153,31 @@ app.post('/api/auth/login', async (c) => {
     }
 
     console.log(`[Auth] Attempting login for: ${login}`);
-    const odooUser = await authenticateOdooUser(login, password);
-
-    if (!odooUser) {
-      return c.json({ error: 'Email hoặc mật khẩu Odoo không chính xác. Nếu tài khoản Odoo bật xác thực 2 lớp, hãy nhập API Key thay cho mật khẩu.' }, 401);
-    }
-
-    const session: UserSession = {
-      uid: odooUser.id,
-      name: odooUser.name,
-      email: odooUser.email,
-      issuedAt: Date.now(),
-    };
-
-    const token = signSessionToken(session);
-
-    // Set 30-day session cookie
-    setCookie(c, 'bon_session', token, {
-      path: '/',
-      httpOnly: true,
-      secure: false, // works over http / tunnel https
-      sameSite: 'Lax',
-      maxAge: 30 * 24 * 60 * 60,
-    });
-
-    // Ensure user directory exists
-    await initStorage(odooUser.id);
-
-    console.log(`[Auth] Login successful: ${odooUser.name} (UID: ${odooUser.id})`);
-    return c.json({
-      success: true,
-      user: {
-        uid: odooUser.id,
-        name: odooUser.name,
-        email: odooUser.email,
-        companyName: odooUser.companyName,
-      },
-    });
+    const trustedDevice = openTrustedDevice(getCookie(c, TRUSTED_DEVICE_COOKIE), login);
+    const result = await startOdooLogin(login, password, c.req.header('user-agent') || undefined, trustedDevice);
+    return await completeLogin(c, result);
   } catch (err) {
     console.error('[Auth] Login exception:', err);
+    return c.json({ error: 'Không thể kết nối đến máy chủ Odoo để xác thực.' }, 500);
+  }
+});
+
+/**
+ * Second step for 2FA accounts: 6-digit code from the authenticator app or Odoo email.
+ */
+app.post('/api/auth/login/2fa', async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const { challengeId, code, remember } = body;
+
+    if (!challengeId || !code || !/^\d{6}$/.test(String(code).replace(/\s/g, ''))) {
+      return c.json({ error: 'Vui lòng nhập mã xác thực gồm 6 chữ số.' }, 400);
+    }
+
+    const result = await completeOdooTotp(String(challengeId), String(code), Boolean(remember));
+    return await completeLogin(c, result);
+  } catch (err) {
+    console.error('[Auth] 2FA exception:', err);
     return c.json({ error: 'Không thể kết nối đến máy chủ Odoo để xác thực.' }, 500);
   }
 });

@@ -18,6 +18,13 @@ const loginPasswordInput = document.getElementById('loginPasswordInput');
 const loginErrorAlert = document.getElementById('loginErrorAlert');
 const loginErrorText = document.getElementById('loginErrorText');
 const btnSubmitLogin = document.getElementById('btnSubmitLogin');
+const loginTotpForm = document.getElementById('loginTotpForm');
+const loginTotpEmail = document.getElementById('loginTotpEmail');
+const loginTotpInput = document.getElementById('loginTotpInput');
+const loginTotpRemember = document.getElementById('loginTotpRemember');
+const btnSubmitTotp = document.getElementById('btnSubmitTotp');
+const btnTotpBack = document.getElementById('btnTotpBack');
+let loginChallengeId = null;
 
 const userProfileBar = document.getElementById('userProfileBar');
 const userAvatar = document.getElementById('userAvatar');
@@ -289,18 +296,15 @@ if (loginForm) {
       });
       const data = await parseJsonResponse(res, 'Email hoặc mật khẩu Odoo không chính xác.');
 
+      if (data.requires2fa) {
+        showTotpStep(email, data.challengeId);
+        return;
+      }
       if (!data.success) {
         throw new Error(data.error || 'Email hoặc mật khẩu Odoo không chính xác.');
       }
 
-      currentUser = data.user;
-      renderUserBar();
-      loginModal.classList.add('hidden');
-      loginPasswordInput.value = '';
-      showToast(`Xin chào ${currentUser.name}!`);
-
-      await checkConfig();
-      await loadMeetings();
+      await onLoginSuccess(data.user);
     } catch (err) {
       console.error('Login error:', err);
       loginErrorText.textContent = err.message || 'Không thể đăng nhập. Kiểm tra kết nối mạng.';
@@ -309,6 +313,93 @@ if (loginForm) {
       btnSubmitLogin.disabled = false;
       btnSubmitLogin.innerHTML = `
         <span>Đăng Nhập</span>
+        <i data-lucide="arrow-right" class="w-4 h-4"></i>
+      `;
+      if (window.lucide) lucide.createIcons();
+    }
+  });
+}
+
+async function onLoginSuccess(user) {
+  currentUser = user;
+  renderUserBar();
+  loginModal.classList.add('hidden');
+  loginPasswordInput.value = '';
+  resetLoginStep();
+  showToast(`Xin chào ${currentUser.name}!`);
+
+  await checkConfig();
+  await loadMeetings();
+}
+
+function showTotpStep(email, challengeId) {
+  loginChallengeId = challengeId;
+  loginTotpEmail.textContent = email;
+  loginTotpInput.value = '';
+  loginForm.classList.add('hidden');
+  loginTotpForm.classList.remove('hidden');
+  loginTotpInput.focus();
+}
+
+function resetLoginStep() {
+  loginChallengeId = null;
+  loginTotpInput.value = '';
+  loginTotpForm.classList.add('hidden');
+  loginForm.classList.remove('hidden');
+}
+
+if (loginTotpForm) {
+  btnTotpBack.addEventListener('click', () => {
+    loginErrorAlert.classList.add('hidden');
+    loginPasswordInput.value = '';
+    resetLoginStep();
+  });
+
+  loginTotpForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    loginErrorAlert.classList.add('hidden');
+
+    const code = loginTotpInput.value.replace(/\s/g, '');
+    if (!/^\d{6}$/.test(code)) {
+      loginErrorText.textContent = 'Vui lòng nhập mã xác thực gồm 6 chữ số.';
+      loginErrorAlert.classList.remove('hidden');
+      return;
+    }
+
+    btnSubmitTotp.disabled = true;
+    btnSubmitTotp.innerHTML = `
+      <div class="w-4 h-4 rounded-full border-2 border-white/30 border-t-white animate-spin"></div>
+      <span>Đang xác thực mã...</span>
+    `;
+
+    try {
+      const res = await fetch('/api/auth/login/2fa', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challengeId: loginChallengeId, code, remember: loginTotpRemember.checked }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (!res.ok || !data.success) {
+        if (data.restart) {
+          loginPasswordInput.value = '';
+          resetLoginStep();
+        } else {
+          loginTotpInput.value = '';
+          loginTotpInput.focus();
+        }
+        throw new Error(data.error || 'Mã xác thực không đúng.');
+      }
+
+      await onLoginSuccess(data.user);
+    } catch (err) {
+      console.error('2FA error:', err);
+      loginErrorText.textContent = err.message || 'Không thể xác thực. Kiểm tra kết nối mạng.';
+      loginErrorAlert.classList.remove('hidden');
+    } finally {
+      btnSubmitTotp.disabled = false;
+      btnSubmitTotp.innerHTML = `
+        <span>Xác Nhận</span>
         <i data-lucide="arrow-right" class="w-4 h-4"></i>
       `;
       if (window.lucide) lucide.createIcons();
