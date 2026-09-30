@@ -100,6 +100,5 @@ export interface UserSession {
   uid: number;
   name: string;
   email: string;
-  profile: string; // 'skillbon' | 'prod'
   issuedAt: number;
 }

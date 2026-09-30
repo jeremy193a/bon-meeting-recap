@@ -15,7 +15,6 @@ const loginModal = document.getElementById('loginModal');
 const loginForm = document.getElementById('loginForm');
 const loginEmailInput = document.getElementById('loginEmailInput');
 const loginPasswordInput = document.getElementById('loginPasswordInput');
-const loginProfileSelect = document.getElementById('loginProfileSelect');
 const loginErrorAlert = document.getElementById('loginErrorAlert');
 const loginErrorText = document.getElementById('loginErrorText');
 const btnSubmitLogin = document.getElementById('btnSubmitLogin');
@@ -23,7 +22,6 @@ const btnSubmitLogin = document.getElementById('btnSubmitLogin');
 const userProfileBar = document.getElementById('userProfileBar');
 const userAvatar = document.getElementById('userAvatar');
 const userNameDisplay = document.getElementById('userNameDisplay');
-const userEnvBadge = document.getElementById('userEnvBadge');
 const btnLogout = document.getElementById('btnLogout');
 
 const btnNewRecap = document.getElementById('btnNewRecap');
@@ -149,7 +147,6 @@ const odooModal = document.getElementById('odooModal');
 const btnCloseOdooModal = document.getElementById('btnCloseOdooModal');
 const btnCancelOdooModal = document.getElementById('btnCancelOdooModal');
 const odooProjectNameInput = document.getElementById('odooProjectNameInput');
-const odooProfileSelect = document.getElementById('odooProfileSelect');
 const odooTasksPreviewList = document.getElementById('odooTasksPreviewList');
 const odooModalTaskCountBadge = document.getElementById('odooModalTaskCountBadge');
 const btnModalDownloadExcel = document.getElementById('btnModalDownloadExcel');
@@ -262,7 +259,6 @@ function renderUserBar() {
   const initial = (currentUser.name || 'U').trim().charAt(0).toUpperCase();
   userAvatar.textContent = initial;
   userNameDisplay.textContent = currentUser.name || currentUser.email;
-  userEnvBadge.textContent = currentUser.profile || 'skillbon';
 }
 
 if (loginForm) {
@@ -272,7 +268,6 @@ if (loginForm) {
 
     const email = loginEmailInput.value.trim();
     const password = loginPasswordInput.value.trim();
-    const profile = loginProfileSelect.value;
 
     if (!email || !password) {
       loginErrorText.textContent = 'Vui lòng điền đầy đủ Email và Mật khẩu Odoo.';
@@ -290,7 +285,7 @@ if (loginForm) {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ login: email, password, profile }),
+        body: JSON.stringify({ login: email, password }),
       });
       const data = await parseJsonResponse(res, 'Email hoặc mật khẩu Odoo không chính xác.');
 
@@ -1297,7 +1292,6 @@ function openOdooReviewModal() {
   }
 
   odooProjectNameInput.value = (m.recap.title || m.title || 'Dự án từ Cuộc họp').trim();
-  odooProfileSelect.value = currentUser?.profile || 'skillbon';
   odooModalTaskCountBadge.textContent = `${items.length} tasks`;
 
   // Render tasks preview list
@@ -1385,7 +1379,6 @@ if (btnConfirmPushOdoo) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           disclaimerAccepted: true,
-          profileName: odooProfileSelect.value,
           projectName: odooProjectNameInput.value.trim(),
         }),
       });
@@ -1405,7 +1398,7 @@ if (btnConfirmPushOdoo) {
       odooModalSuccessView.classList.remove('hidden');
 
       odooSuccessProjectName.textContent = `Tên dự án: ${proj.projectName} (#${proj.projectId})`;
-      odooSuccessMeta.textContent = `Đã tạo ${proj.tasksCount} tasks trên Odoo (${proj.profileName}) đứng tên ${currentUser.name}.`;
+      odooSuccessMeta.textContent = `Đã tạo ${proj.tasksCount} tasks trên Odoo đứng tên ${currentUser.name}.`;
       odooSuccessLink.href = proj.projectUrl;
 
       // Update detail banner

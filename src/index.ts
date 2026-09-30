@@ -67,7 +67,6 @@ app.get('/api/auth/me', (c) => {
       uid: session.uid,
       name: session.name,
       email: session.email,
-      profile: session.profile,
     },
   });
 });
@@ -78,24 +77,23 @@ app.get('/api/auth/me', (c) => {
 app.post('/api/auth/login', async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
-    const { login, password, profile = 'skillbon' } = body;
+    const { login, password } = body;
 
     if (!login || !password) {
       return c.json({ error: 'Vui lòng nhập Email và Mật khẩu Odoo.' }, 400);
     }
 
-    console.log(`[Auth] Attempting login for: ${login} on profile: ${profile}`);
-    const odooUser = await authenticateOdooUser(login, password, profile);
+    console.log(`[Auth] Attempting login for: ${login}`);
+    const odooUser = await authenticateOdooUser(login, password);
 
     if (!odooUser) {
-      return c.json({ error: 'Email hoặc mật khẩu Odoo không chính xác. Vui lòng thử lại.' }, 401);
+      return c.json({ error: 'Email hoặc mật khẩu Odoo không chính xác. Nếu tài khoản Odoo bật xác thực 2 lớp, hãy nhập API Key thay cho mật khẩu.' }, 401);
     }
 
     const session: UserSession = {
       uid: odooUser.id,
       name: odooUser.name,
       email: odooUser.email,
-      profile,
       issuedAt: Date.now(),
     };
 
@@ -121,7 +119,6 @@ app.post('/api/auth/login', async (c) => {
         name: odooUser.name,
         email: odooUser.email,
         companyName: odooUser.companyName,
-        profile,
       },
     });
   } catch (err) {
@@ -627,7 +624,7 @@ app.post('/api/meetings/:id/push-odoo', async (c) => {
   const id = c.req.param('id');
   try {
     const body = await c.req.json().catch(() => ({}));
-    const { disclaimerAccepted, profileName = session.profile || 'skillbon', projectName } = body;
+    const { disclaimerAccepted, projectName } = body;
 
     if (!disclaimerAccepted) {
       return c.json({
@@ -635,13 +632,12 @@ app.post('/api/meetings/:id/push-odoo', async (c) => {
       }, 400);
     }
 
-    console.log(`[API] User ${session.name} (${session.email}) pushing meeting ${id} to Odoo (${profileName})...`);
+    console.log(`[API] User ${session.name} (${session.email}) pushing meeting ${id} to Odoo...`);
 
     const projectRef = await pushMeetingToOdoo({
       meetingId: id,
       user: session,
       disclaimerAccepted: Boolean(disclaimerAccepted),
-      profileName,
       projectName,
     });
 

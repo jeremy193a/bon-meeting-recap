@@ -11,32 +11,14 @@ import { getMeeting, saveMeeting } from './storage.js';
 const execFileAsync = promisify(execFile);
 
 /**
- * Resolves Odoo base URL and DB for a given profile.
- */
-export function getOdooProfileConfig(profile: string = 'skillbon') {
-  if (profile === 'prod') {
-    return {
-      baseUrl: config.odooProdBaseUrl,
-      db: config.odooProdDb,
-      name: 'prod',
-    };
-  }
-  return {
-    baseUrl: config.odooBaseUrl,
-    db: config.odooDb,
-    name: 'skillbon',
-  };
-}
-
-/**
  * Authenticates user credentials directly against Odoo JSON-RPC.
  */
 export async function authenticateOdooUser(
   login: string,
   passwordOrKey: string,
-  profile: string = 'skillbon',
 ): Promise<OdooUser | null> {
-  const { baseUrl, db } = getOdooProfileConfig(profile);
+  const baseUrl = config.odooBaseUrl;
+  const db = config.odooDb;
 
   try {
     // 1. Authenticate with Odoo common service
@@ -55,9 +37,19 @@ export async function authenticateOdooUser(
       }),
     });
 
+    if (!authRes.ok) {
+      console.warn(`[OdooAuth] Odoo responded HTTP ${authRes.status} for ${login.trim()}`);
+      return null;
+    }
+
     const authData = (await authRes.json()) as { result?: number | false; error?: unknown };
 
     if (!authData || typeof authData.result !== 'number' || authData.result <= 0) {
+      if (authData?.error) {
+        console.warn('[OdooAuth] Odoo returned error:', JSON.stringify(authData.error).slice(0, 300));
+      } else {
+        console.warn(`[OdooAuth] Invalid credentials for ${login.trim()}`);
+      }
       return null;
     }
 
@@ -159,7 +151,12 @@ export function verifySessionToken(token?: string | null): UserSession | null {
 
   try {
     const raw = Buffer.from(payloadStr, 'base64url').toString('utf-8');
-    const session = JSON.parse(raw) as UserSession;
+    const session = JSON.parse(raw) as UserSession & { profile?: string };
+
+    // Sessions issued on the retired skillbon test server carry a skillbon UID
+    if (session.profile && session.profile !== 'prod') {
+      return null;
+    }
 
     // Check expiration (30 days)
     const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
@@ -181,10 +178,9 @@ export async function pushMeetingToOdoo(params: {
   meetingId: string;
   user: UserSession;
   disclaimerAccepted: boolean;
-  profileName?: string;
   projectName?: string;
 }): Promise<OdooProjectRef> {
-  const { meetingId, user, disclaimerAccepted, profileName = 'skillbon', projectName } = params;
+  const { meetingId, user, disclaimerAccepted, projectName } = params;
 
   if (!disclaimerAccepted) {
     throw new Error('Bạn phải xác nhận đã rà soát danh sách công việc và cam kết chịu trách nhiệm trước khi đẩy lên Odoo.');
@@ -226,7 +222,7 @@ export async function pushMeetingToOdoo(params: {
       '--user',
       user.email,
       '--profile',
-      profileName,
+      'prod',
       '--name',
       finalProjectName,
     ];
@@ -261,7 +257,7 @@ export async function pushMeetingToOdoo(params: {
   //   • Người đứng tên    : BON BIS, Nguyễn Quang Hà
   //   • Số tasks đã tạo   : 4
   //   🔗 Đường link truy cập dự án trên Odoo:
-  //     https://skillbon.odoo.com/odoo/action-443/1970/action-446
+  //     https://bonario-vietnam.odoo.com/odoo/action-443/1970/action-446
   const projectIdMatch = stdout.match(/Project ID\s*:\s*(\d+)/i);
   const projectUrlMatch = stdout.match(/https?:\/\/[^\s]+/);
   const tasksCreatedMatch = stdout.match(/Số tasks đã tạo\s*:\s*(\d+)/i);
@@ -273,7 +269,7 @@ export async function pushMeetingToOdoo(params: {
 
   const projectId = Number(projectIdMatch[1]);
   const tasksCount = tasksCreatedMatch ? Number(tasksCreatedMatch[1]) : record.recap.actionItems.length;
-  const projectUrl = projectUrlMatch ? projectUrlMatch[0] : `${getOdooProfileConfig(profileName).baseUrl}/odoo/action-443/${projectId}/action-446`;
+  const projectUrl = projectUrlMatch ? projectUrlMatch[0] : `${config.odooBaseUrl}/odoo/action-443/${projectId}/action-446`;
 
   const odooRef: OdooProjectRef = {
     projectId,
@@ -282,7 +278,7 @@ export async function pushMeetingToOdoo(params: {
     pushedBy: `${user.name} (${user.email})`,
     pushedAt: new Date().toISOString(),
     tasksCount,
-    profileName,
+    profileName: 'prod',
   };
 
   // 5. Save reference to meeting record
