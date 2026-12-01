@@ -4,8 +4,6 @@ import path from 'node:path';
 export interface AppConfig {
   readonly port: number;
   readonly host: string;
-  readonly geminiApiKey: string | null;
-  readonly geminiModel: string;
   readonly agyCommand: string;
   readonly agyModel: string;
   readonly agyFallbackModel: string;
@@ -29,11 +27,9 @@ const rootDir = process.cwd();
 export const config: AppConfig = {
   port: Number(process.env.PORT ?? 3300),
   host: process.env.HOST ?? '0.0.0.0',
-  geminiApiKey: process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY ?? process.env.GEMINI_KEY ?? null,
-  geminiModel: process.env.GEMINI_MODEL ?? 'gemini-3.6-flash',
   agyCommand: process.env.AGY_COMMAND ?? 'agy',
-  agyModel: process.env.AGY_MODEL ?? 'gemini-3.8-flash-low',
-  agyFallbackModel: process.env.AGY_FALLBACK_MODEL ?? 'gemini-3.8-flash-medium',
+  agyModel: process.env.AGY_MODEL ?? 'gemini-4-hydrogen-low',
+  agyFallbackModel: process.env.AGY_FALLBACK_MODEL ?? 'gemini-4-hydrogen-medium',
   agyTimeoutMs: Number(process.env.AGY_TIMEOUT_MS ?? 600_000),
   agyMaxAttempts: Number(process.env.AGY_MAX_ATTEMPTS ?? 2),
   agyBridgeUrl: process.env.AGY_BRIDGE_URL ?? null,

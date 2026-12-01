@@ -1,18 +1,12 @@
 # Bon Meeting Recap
 
 Ứng dụng tạo biên bản họp, Action Items, trích đoạn đối thoại và transcript từ file audio. 
-Hệ thống sử dụng **Gemini Multimodal File API** (`@google/genai` với `gemini-3.6-flash`) cho hiệu năng xử lý audio cao nhất (hỗ trợ file tới 2 GB, hoàn tất ~45s cho cuộc họp 90 phút, tự động dọn dẹp file tạm). 
-Đồng thời hỗ trợ fallback về **AGY CLI** khi không cấu hình API key.
+Hệ thống xử lý audio qua **AGY CLI** (model `gemini-4-hydrogen-low`, dự phòng `gemini-4-hydrogen-medium`).
 
-## Cấu hình khuyến nghị (Gemini Multimodal Audio)
+## Cấu hình
 
 1. Sao chép file cấu hình: `copy .env.example .env` (hoặc `cp .env.example .env`)
-2. Điền `GEMINI_API_KEY` vào `.env`:
-   ```env
-   GEMINI_API_KEY=AIzaSy...
-   GEMINI_MODEL=gemini-3.6-flash
-   ```
-3. Chạy trực tiếp:
+2. Chạy trực tiếp:
    ```bash
    pnpm install
    pnpm build
@@ -49,7 +43,7 @@ docker compose ps
 docker compose logs -f bon-meeting-recap
 ```
 
-Bridge không được expose ra Internet; token là bắt buộc. Đổi `AGY_MODEL` thành `gemini-3.8-flash-medium` nếu ưu tiên chất lượng hơn tốc độ.
+Bridge không được expose ra Internet; token là bắt buộc. Đổi `AGY_MODEL` thành `gemini-4-hydrogen-medium` nếu ưu tiên chất lượng hơn tốc độ.
 
 ## CI/CD
 
