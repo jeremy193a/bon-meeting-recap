@@ -1,7 +1,6 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { GoogleGenAI } from '@google/genai';
 import { config } from '../config.js';
 import type { MeetingRecapData } from '../types.js';
 
@@ -107,7 +106,7 @@ function getAgyAudioPath(filePath: string): string {
     : path.join(config.agyHostDataDir, relativePath);
 }
 
-function buildPrompt(options: ProcessAudioOptions, isGeminiNative = false): string {
+function buildPrompt(options: ProcessAudioOptions): string {
   const context: string[] = [];
   if (options.attendees?.trim()) {
     context.push(
@@ -145,9 +144,7 @@ function buildPrompt(options: ProcessAudioOptions, isGeminiNative = false): stri
    - Nếu cuộc họp là tiếng Việt hoặc Vietglish (tiếng Việt trao đổi có chèn thuật ngữ kỹ thuật): Viết recap bằng tiếng Việt, giữ nguyên các thuật ngữ kỹ thuật/chuyên môn tiếng Anh tự nhiên. Đặt trường "language": "vi".`;
   }
 
-  const targetAudioText = isGeminiNative
-    ? `file audio cuộc họp đính kèm (định dạng: ${options.mimeType}).`
-    : `file audio cục bộ sau: ${getAgyAudioPath(options.filePath)}\nĐịnh dạng audio: ${options.mimeType}. Tên file: ${options.displayName ?? 'Meeting Audio'}.`;
+  const targetAudioText = `file audio cục bộ sau: ${getAgyAudioPath(options.filePath)}\nĐịnh dạng audio: ${options.mimeType}. Tên file: ${options.displayName ?? 'Meeting Audio'}.`;
 
   return `Bạn là thư ký cuộc họp chuyên nghiệp và chuyên gia quản lý dự án cấp cao.
 
@@ -378,136 +375,13 @@ function normalizeRecap(responseText: string): MeetingRecapData {
   return recap;
 }
 
-async function processAudioWithGemini(options: ProcessAudioOptions): Promise<MeetingRecapData> {
-  const apiKey = config.geminiApiKey;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not configured.');
-  }
-
-  const ai = new GoogleGenAI({ apiKey });
-  const ext = path.extname(options.filePath).toLowerCase();
-  let uploadMimeType = options.mimeType || 'audio/mp4';
-  if (ext === '.m4a' || ext === '.mp4' || uploadMimeType.includes('m4a') || uploadMimeType.includes('latm')) {
-    uploadMimeType = 'audio/mp4';
-  } else if (ext === '.mp3' || uploadMimeType === 'audio/mpeg' || uploadMimeType === 'audio/mp3') {
-    uploadMimeType = 'audio/mp3';
-  } else if (ext === '.wav' || uploadMimeType.includes('wav')) {
-    uploadMimeType = 'audio/wav';
-  } else if (ext === '.webm' || uploadMimeType.includes('webm')) {
-    uploadMimeType = 'audio/webm';
-  } else if (ext === '.ogg' || ext === '.oga' || uploadMimeType.includes('ogg')) {
-    uploadMimeType = 'audio/ogg';
-  } else if (ext === '.aac' || uploadMimeType.includes('aac')) {
-    uploadMimeType = 'audio/aac';
-  } else if (ext === '.flac' || uploadMimeType.includes('flac')) {
-    uploadMimeType = 'audio/flac';
-  }
-
-  console.log(`[Gemini] Uploading ${path.basename(options.filePath)} (${uploadMimeType}) to Gemini File API...`);
-  const file = await ai.files.upload({
-    file: options.filePath,
-    config: {
-      mimeType: uploadMimeType,
-      displayName: options.displayName ?? path.basename(options.filePath),
-    },
-  });
-
-  const fileName = file.name;
-  if (!fileName) {
-    throw new Error('Gemini File API did not return file name.');
-  }
-
-  try {
-    let currentFile = file;
-    let attempts = 0;
-    while (currentFile.state === 'PROCESSING' && attempts < 30) {
-      await new Promise((r) => setTimeout(r, 2000));
-      currentFile = await ai.files.get({ name: fileName });
-      attempts++;
-    }
-
-    if (currentFile.state === 'FAILED') {
-      throw new Error('Gemini File API processing failed for this audio file.');
-    }
-
-    const fileUri = currentFile.uri;
-    if (!fileUri) {
-      throw new Error('Gemini File API did not return file URI.');
-    }
-
-    const prompt = buildPrompt(options, true);
-    // Reliable models with high multimodal capacity
-    const models = Array.from(new Set([
-      config.geminiModel,
-      'gemini-2.5-flash',
-      'gemini-3.6-flash',
-      'gemini-3.7-flash',
-    ].filter(Boolean)));
-    let lastError: unknown;
-
-    for (const model of models) {
-      for (let attempt = 1; attempt <= 2; attempt++) {
-        try {
-          console.log(`[Gemini] Analyzing audio with ${model} (attempt ${attempt}/2)...`);
-          const response = await ai.models.generateContent({
-            model,
-            contents: [
-              {
-                fileData: {
-                  fileUri,
-                  mimeType: currentFile.mimeType ?? uploadMimeType,
-                },
-              },
-              prompt,
-            ],
-            config: {
-              responseMimeType: 'application/json',
-              responseSchema: meetingRecapJsonSchema,
-              maxOutputTokens: 16384,
-            },
-          });
-
-          if (response.text) {
-            return normalizeRecap(response.text);
-          }
-        } catch (err) {
-          lastError = err;
-          const errMsg = err instanceof Error ? err.message : String(err);
-          console.warn(`[Gemini] Model ${model} attempt ${attempt} failed: ${errMsg.slice(0, 200)}`);
-          if (attempt < 2 && (errMsg.includes('503') || errMsg.includes('demand') || errMsg.includes('rate'))) {
-            await new Promise((r) => setTimeout(r, 2000));
-          }
-        }
-      }
-    }
-
-    throw lastError || new Error('Gemini failed to generate content');
-  } finally {
-    ai.files.delete({ name: fileName }).catch((err) => {
-      console.warn(`[Gemini] Cleanup of temporary file ${fileName} skipped:`, err instanceof Error ? err.message : err);
-    });
-  }
-}
-
-/** Processes audio using native Gemini multimodal File API or authenticated AGY CLI. */
+/** Processes audio with the authenticated AGY CLI (gemini-4-hydrogen). */
 export async function processAudioToRecap(options: ProcessAudioOptions): Promise<MeetingRecapData> {
   if (!fs.existsSync(options.filePath)) {
     throw new Error(`Audio file not found at path: ${options.filePath}`);
   }
 
-  // 1. If Gemini API Key is configured, use native multimodal audio processing
-  if (config.geminiApiKey) {
-    try {
-      const recap = await processAudioWithGemini(options);
-      console.log(`[Gemini] Audio recap completed successfully.`);
-      return recap;
-    } catch (err) {
-      console.warn('[Gemini] Native audio processing failed, attempting AGY fallback:', err);
-    }
-  }
-
-  // 2. Fallback to AGY CLI
-  const prompt = buildPrompt(options, false);
+  const prompt = buildPrompt(options);
   const models = Array.from(new Set([config.agyModel, config.agyFallbackModel].filter(Boolean)));
   let lastError: unknown;
 
