@@ -88,7 +88,10 @@ const meetingRecapJsonSchema = {
       },
     },
   },
-  required: ['title', 'executiveSummary', 'actionItems'],
+  required: [
+    'title', 'language', 'executiveSummary', 'decisions', 'actionItems',
+    'openQuestions', 'risks', 'topics', 'transcript',
+  ],
 } as const;
 
 function getAgyAudioPath(filePath: string): string {
@@ -163,7 +166,8 @@ YÊU CẦU NỘI DUNG:
 - Topics: title, summary, keyPoints.
 - Transcript: các phát biểu then chốt theo diễn tiến cuộc họp, timestamp ước lượng dạng mm:ss.
 - Không bịa đặt thông tin không có trong audio.
-- Trả về duy nhất một JSON object hợp lệ khớp schema: ${Object.keys(meetingRecapJsonSchema.properties).join(', ')}. Tuyệt đối không dùng Markdown bao bọc.`;
+- Trả về duy nhất một JSON object hợp lệ, tuyệt đối không dùng Markdown bao bọc. Dùng đúng tên trường và kiểu dữ liệu ở mọi cấp theo JSON Schema sau (ví dụ lời thoại trong transcript luôn nằm ở trường "text"; mỗi openQuestions là object có "question"):
+${JSON.stringify(meetingRecapJsonSchema)}`;
 }
 
 function runProcess(command: string, args: string[], timeoutMs: number): Promise<AgyExecution> {
