@@ -3,6 +3,7 @@ import path from 'node:path';
 import { config } from '../config.js';
 import type { MeetingRecord, MeetingSummaryItem } from '../types.js';
 import { formatMeetingToMarkdown } from '../utils/formatters.js';
+import { normalizeRecapData } from '../utils/normalize-recap.js';
 
 /**
  * Resolves user-specific directories for 100% data isolation.
@@ -80,6 +81,7 @@ export async function migrateLegacyMeetings(targetUserId = 145): Promise<void> {
  * Save a new or updated meeting record.
  */
 export async function saveMeeting(record: MeetingRecord, userId?: number): Promise<void> {
+  record.recap = normalizeRecapData(record.recap);
   const effectiveUid = userId ?? record.ownerId;
   await initStorage(effectiveUid);
   const dirs = getUserDirs(effectiveUid);
@@ -108,6 +110,7 @@ export async function getMeeting(id: string, userId?: number): Promise<MeetingRe
   try {
     const raw = await fs.readFile(jsonPath, 'utf-8');
     const parsed = JSON.parse(raw) as MeetingRecord;
+    parsed.recap = normalizeRecapData(parsed.recap);
     return parsed;
   } catch (error) {
     // If not found in user dir and user is admin 145, fallback to legacy dir
@@ -115,7 +118,9 @@ export async function getMeeting(id: string, userId?: number): Promise<MeetingRe
       try {
         const legacyPath = path.join(config.dataDir, `${id}.json`);
         const legacyRaw = await fs.readFile(legacyPath, 'utf-8');
-        return JSON.parse(legacyRaw) as MeetingRecord;
+        const parsed = JSON.parse(legacyRaw) as MeetingRecord;
+        parsed.recap = normalizeRecapData(parsed.recap);
+        return parsed;
       } catch {
         return null;
       }

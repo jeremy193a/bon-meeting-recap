@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config.js';
 import type { MeetingRecapData } from '../types.js';
+import { normalizeRecapData } from '../utils/normalize-recap.js';
 
 export interface ProcessAudioOptions {
   filePath: string;
@@ -372,7 +373,7 @@ function normalizeRecap(responseText: string): MeetingRecapData {
   recap.transcript = recap.transcript || [];
   recap.attendees = recap.attendees || [];
 
-  return recap;
+  return normalizeRecapData(recap);
 }
 
 /** Processes audio with the authenticated AGY CLI (gemini-4-hydrogen). */
