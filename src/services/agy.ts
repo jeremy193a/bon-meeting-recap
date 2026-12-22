@@ -166,6 +166,7 @@ YÊU CẦU NỘI DUNG:
 - Topics: title, summary, keyPoints.
 - Transcript: các phát biểu then chốt theo diễn tiến cuộc họp, timestamp ước lượng dạng mm:ss.
 - Không bịa đặt thông tin không có trong audio.
+- Không ghi lại mật khẩu, mã OTP hay khoá truy cập được đọc trong audio ở bất kỳ trường nào; thay bằng "[đã ẩn]".
 - Trả về duy nhất một JSON object hợp lệ, tuyệt đối không dùng Markdown bao bọc. Dùng đúng tên trường và kiểu dữ liệu ở mọi cấp theo JSON Schema sau (ví dụ lời thoại trong transcript luôn nằm ở trường "text"; mỗi openQuestions là object có "question"):
 ${JSON.stringify(meetingRecapJsonSchema)}`;
 }
