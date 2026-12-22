@@ -22,5 +22,7 @@ jobs:
         run: corepack enable && pnpm install --frozen-lockfile
       - name: Type check and build
         run: pnpm build
+      - name: Test
+        run: pnpm test
       - name: Verify Docker image builds
         run: docker build --tag bonario/meeting-recap:ci .

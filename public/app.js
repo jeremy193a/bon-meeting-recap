@@ -1575,8 +1575,10 @@ btnDeleteMeeting.addEventListener('click', async () => {
 
 // Utility
 function escapeHtml(str) {
-  if (!str) return '';
-  return str
+  if (str == null) return '';
+  // Be defensive about non-string values from AI-generated or legacy records.
+  const text = typeof str === 'object' ? JSON.stringify(str) : String(str);
+  return text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
