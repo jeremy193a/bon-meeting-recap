@@ -48,8 +48,15 @@ Bridge không được expose ra Internet; token là bắt buộc. Đổi `AGY_M
 ## CI/CD
 
 - GitHub Actions chạy CI cho mọi push/PR vào `main`: cài dependencies, type-check và build Docker image.
-- Trên Windows deployment host, `scripts/setup-autostart.ps1` đã được chạy một lần để đăng ký `AGY bridge` và deployment watcher vào Startup folder. Chúng tự chạy ẩn khi user `Admin` đăng nhập lại sau reboot.
-- Worker kiểm tra `origin/main` mỗi 60 giây; khi có commit mới, nó hard-reset source đã clone, chạy `docker compose up -d --build` và chờ container healthy.
+- Không có auto deploy: merge vào `main` không tự cập nhật bản đang chạy. Deploy bằng tay trên Windows host, sau khi CI xanh:
+
+  ```powershell
+  git pull --ff-only
+  docker compose build
+  docker compose up -d --no-build --wait
+  ```
+
+- `scripts/setup-autostart.ps1` đăng ký `AGY bridge` vào Startup folder để tự chạy ẩn khi user `Admin` đăng nhập lại sau reboot.
 - `.env` và `data/` là untracked/ignored nên không bị ghi đè khi deploy.
 
 ## Cloudflare Tunnel
