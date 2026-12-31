@@ -116,6 +116,8 @@ const btnRestoreDraft = document.getElementById('btnRestoreDraft');
 const btnDiscardDraft = document.getElementById('btnDiscardDraft');
 
 let isCurrentlySubmitting = false;
+let liveDraft = null; // phiên tự lưu nháp của lần ghi hiện tại
+let clearCurrentDraft = null; // xoá đúng bản nháp ứng với âm thanh đang có trên trang
 
 // Detail elements
 const detailTitle = document.getElementById('detailTitle');
@@ -612,29 +614,69 @@ async function clearDraftAudio() {
   } catch {}
 }
 
+function formatDraftDuration(sec) {
+  const total = Math.max(0, Math.round(sec || 0));
+  const mins = Math.floor(total / 60);
+  return mins > 0 ? `${mins} phút ${total % 60} giây` : `${total} giây`;
+}
+
+// Bản nháp mới nhất, từ kho tự lưu trong lúc ghi hoặc kho kiểu cũ (chỉ lưu khi bấm dừng).
+async function findRecoverableDraft() {
+  let live = null;
+  try {
+    live = window.LiveDraft ? await window.LiveDraft.latest() : null;
+  } catch (err) {
+    console.warn('[LiveDraft] Cannot read drafts:', err);
+  }
+
+  let legacy = await getDraftAudio();
+  if (legacy && (!legacy.blob || Date.now() - legacy.timestamp > 24 * 60 * 60 * 1000)) {
+    await clearDraftAudio();
+    legacy = null;
+  }
+
+  if (live && (!legacy || live.updatedAt >= legacy.timestamp)) {
+    return {
+      durationSec: live.durationSec,
+      title: live.title,
+      timestamp: live.updatedAt,
+      load: () => window.LiveDraft.loadBlob(live),
+      clear: () => window.LiveDraft.remove(live.id),
+    };
+  }
+  if (!legacy) return null;
+  return { ...legacy, load: async () => legacy.blob, clear: clearDraftAudio };
+}
+
 async function checkAndOfferDraftRecovery() {
   try {
-    const draft = await getDraftAudio();
-    if (!draft || !draft.blob) return;
+    const draft = await findRecoverableDraft();
+    if (!draft || recordedAudioBlob || (mediaRecorder && mediaRecorder.state === 'recording')) return;
 
-    const ageMs = Date.now() - draft.timestamp;
-    // Discard drafts older than 24h
-    if (ageMs > 24 * 60 * 60 * 1000) {
-      clearDraftAudio();
-      return;
-    }
-
-    const minsAgo = Math.max(1, Math.round(ageMs / 60000));
+    const minsAgo = Math.max(1, Math.round((Date.now() - draft.timestamp) / 60000));
     if (draftRecoveryTime) {
-      draftRecoveryTime.textContent = `Bản ghi âm dài khoảng ${draft.durationSec || 0}s, tạo cách đây ${minsAgo} phút`;
+      draftRecoveryTime.textContent = `Bản ghi âm dài khoảng ${formatDraftDuration(draft.durationSec)}, lưu cách đây ${minsAgo} phút`;
     }
     if (draftRecoveryBanner) {
       draftRecoveryBanner.classList.remove('hidden');
     }
 
     if (btnRestoreDraft) {
-      btnRestoreDraft.onclick = () => {
-        recordedAudioBlob = draft.blob;
+      btnRestoreDraft.onclick = async () => {
+        if (mediaRecorder && mediaRecorder.state === 'recording') {
+          showToast('Đang ghi âm, hãy dừng ghi trước khi khôi phục bản cũ.', true);
+          return;
+        }
+        let blob;
+        try {
+          blob = await draft.load();
+        } catch (err) {
+          console.error('[DraftRecovery] Cannot load draft:', err);
+          showToast('Chưa đọc được bản nháp. Hãy tải lại trang rồi thử lại, bản nháp vẫn còn.', true);
+          return;
+        }
+        recordedAudioBlob = blob;
+        clearCurrentDraft = draft.clear;
         recordSeconds = draft.durationSec || 0;
         tabRecordMode.click();
         recordedAudioPreview.src = URL.createObjectURL(recordedAudioBlob);
@@ -658,16 +700,57 @@ async function checkAndOfferDraftRecovery() {
     }
 
     if (btnDiscardDraft) {
-      btnDiscardDraft.onclick = () => {
-        clearDraftAudio();
+      btnDiscardDraft.onclick = async () => {
+        if (!confirm('Xóa hẳn bản ghi âm nháp này? Xóa rồi không lấy lại được.')) return;
+        await draft.clear();
         if (draftRecoveryBanner) draftRecoveryBanner.classList.add('hidden');
         showToast('Đã xóa bản ghi âm nháp.');
+        checkAndOfferDraftRecovery(); // còn bản nháp khác thì mời tiếp
       };
     }
   } catch (err) {
     console.warn('[DraftRecovery] Error checking draft:', err);
   }
 }
+
+// Bắt đầu tự lưu nháp cho lần ghi mới. Lỗi lưu nháp không được làm hỏng việc ghi âm.
+function startLiveDraft(mimeType) {
+  if (!window.LiveDraft) return null;
+  let warned = false;
+  try {
+    return window.LiveDraft.start({
+      mimeType,
+      getInfo: () => ({
+        durationSec: recordSeconds,
+        title: meetingTitleInput ? meetingTitleInput.value.trim() : '',
+      }),
+      onSaved: () => {
+        if (mediaRecorder && mediaRecorder.state === 'recording') {
+          recordStatusText.textContent = 'Đang ghi âm trực tiếp... (đang tự lưu nháp)';
+        }
+      },
+      onError: (err) => {
+        console.warn('[LiveDraft] Autosave failed:', err);
+        if (warned) return;
+        warned = true;
+        recordStatusText.textContent = 'Đang ghi âm trực tiếp... (chưa tự lưu nháp được)';
+        showToast('Trình duyệt không tự lưu nháp được. Vẫn đang ghi, nhưng đừng đóng hay tải lại trang.', true);
+      },
+    });
+  } catch (err) {
+    console.warn('[LiveDraft] Cannot start autosave:', err);
+    return null;
+  }
+}
+
+// Trang sắp bị ẩn hoặc đóng: lấy nốt phần âm thanh đang nằm trong bộ ghi rồi lưu ngay.
+function flushLiveDraftNow() {
+  if (!liveDraft || !mediaRecorder || mediaRecorder.state !== 'recording') return;
+  try { mediaRecorder.requestData(); } catch {}
+  liveDraft.flush();
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) flushLiveDraftNow(); });
+window.addEventListener('pagehide', flushLiveDraftNow);
 
 // Window BeforeUnload Warning
 window.addEventListener('beforeunload', (e) => {
@@ -698,8 +781,15 @@ btnStartRecord.addEventListener('click', async () => {
 
     mediaRecorder = new MediaRecorder(stream, { mimeType });
 
+    const draft = startLiveDraft(mimeType);
+    liveDraft = draft;
+    clearCurrentDraft = null;
+
     mediaRecorder.ondataavailable = (e) => {
-      if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+      if (e.data && e.data.size > 0) {
+        recordedChunks.push(e.data);
+        if (draft) draft.append(e.data);
+      }
     };
 
     mediaRecorder.onstop = () => {
@@ -719,7 +809,16 @@ btnStartRecord.addEventListener('click', async () => {
           const timeStr = now.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
           meetingTitleInput.value = `Ghi âm cuộc họp - ${dateStr} ${timeStr}`;
         }
-        saveDraftAudio(recordedAudioBlob, recordSeconds);
+        // Kho tự lưu đã đủ thì thôi; không đủ thì lưu cả bản theo cách cũ.
+        const blob = recordedAudioBlob;
+        const seconds = recordSeconds;
+        const saved = (draft ? draft.finish() : Promise.resolve(false))
+          .then(async (ok) => { if (!ok) await saveDraftAudio(blob, seconds); return ok; });
+        clearCurrentDraft = async () => {
+          const ok = await saved;
+          if (draft) await draft.discard();
+          if (!ok) await clearDraftAudio();
+        };
         updateSubmitState();
         showToast('✓ Đã lưu bản ghi âm! Bấm "Bắt Đầu Tóm Tắt" bên dưới.');
       }
@@ -783,7 +882,8 @@ btnCancelRecord.addEventListener('click', () => {
   clearInterval(recordInterval);
   recordedChunks = [];
   recordedAudioBlob = null;
-  clearDraftAudio();
+  if (liveDraft) liveDraft.discard();
+  liveDraft = null;
   recordPing.classList.add('hidden');
   recordTimer.textContent = '00:00';
   recordStatusText.textContent = 'Đã hủy ghi âm. Sẵn sàng ghi âm mới.';
@@ -915,7 +1015,11 @@ processForm.addEventListener('submit', async (e) => {
     }
 
     showToast('Tạo bản tóm tắt cuộc họp thành công!');
-    await clearDraftAudio();
+    // Chỉ xoá bản nháp của chính âm thanh vừa gửi, không đụng bản nháp khác đang chờ khôi phục.
+    if (!isUploadMode && clearCurrentDraft) {
+      await clearCurrentDraft();
+      clearCurrentDraft = null;
+    }
     if (draftRecoveryBanner) draftRecoveryBanner.classList.add('hidden');
     await loadMeetings();
     viewMeeting(data.meeting.id);
