@@ -77,7 +77,12 @@ export async function compressAudio(inputPath: string): Promise<CompressResult> 
     console.log(`[Audio] Compressing ${path.basename(inputPath)} (${(originalSize / 1024 / 1024).toFixed(1)} MB) with ffmpeg...`);
     const startTime = Date.now();
 
+    // Bản ghi từ trình duyệt có thể làm ffmpeg in hàng MB cảnh báo; vượt maxBuffer (mặc định 1 MB)
+    // là Node tắt ffmpeg giữa chừng dù âm thanh vẫn tốt, nên chỉ in lỗi nghiêm trọng.
     await execFileAsync('ffmpeg', [
+      '-nostdin',
+      '-nostats',
+      '-v', 'fatal',
       '-y',
       '-i', inputPath,
       '-vn',
@@ -86,7 +91,7 @@ export async function compressAudio(inputPath: string): Promise<CompressResult> 
       '-b:a', '48k',
       '-f', 'mp3',
       outputPath,
-    ]);
+    ], { maxBuffer: 16 * 1024 * 1024 });
 
     const outStat = await fs.stat(outputPath).catch(() => null);
     if (!outStat || outStat.size === 0) {
