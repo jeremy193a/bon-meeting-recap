@@ -110,12 +110,14 @@ const processingTitleText = document.getElementById('processingTitleText');
 const processingStepText = document.getElementById('processingStepText');
 const processingProgressBar = document.getElementById('processingProgressBar');
 
+const jobsPanel = document.getElementById('jobsPanel');
 const draftRecoveryBanner = document.getElementById('draftRecoveryBanner');
 const draftRecoveryTime = document.getElementById('draftRecoveryTime');
 const btnRestoreDraft = document.getElementById('btnRestoreDraft');
 const btnDiscardDraft = document.getElementById('btnDiscardDraft');
 
 let isCurrentlySubmitting = false;
+let isUploading = false; // đang gửi file, đóng trang lúc này là phải gửi lại
 let liveDraft = null; // phiên tự lưu nháp của lần ghi hiện tại
 let clearCurrentDraft = null; // xoá đúng bản nháp ứng với âm thanh đang có trên trang
 
@@ -249,6 +251,7 @@ async function checkAuth() {
       loginModal.classList.add('hidden');
       await checkConfig();
       await loadMeetings();
+      refreshJobs();
       return true;
     }
   } catch (err) {
@@ -332,6 +335,7 @@ async function onLoginSuccess(user) {
 
   await checkConfig();
   await loadMeetings();
+  refreshJobs();
 }
 
 function showTotpStep(email, challengeId) {
@@ -755,8 +759,7 @@ window.addEventListener('pagehide', flushLiveDraftNow);
 // Window BeforeUnload Warning
 window.addEventListener('beforeunload', (e) => {
   const isRecording = Boolean(mediaRecorder && mediaRecorder.state === 'recording');
-  const hasUnsavedAudio = Boolean(recordedAudioBlob && !isCurrentlySubmitting);
-  if (isRecording || hasUnsavedAudio) {
+  if (isRecording || recordedAudioBlob || isUploading) {
     e.preventDefault();
     e.returnValue = 'Bạn có bản ghi âm chưa hoàn tất. Bạn có chắc muốn tải lại trang không?';
     return e.returnValue;
@@ -968,15 +971,6 @@ processForm.addEventListener('submit', async (e) => {
     customPrompt: customPromptInput.value.trim(),
   };
 
-  const formData = new FormData();
-  formData.append('audio', audioFile);
-  formData.append('file', audioFile); // dual-field for maximum compatibility
-  if (metadata.title) formData.append('title', metadata.title);
-  if (metadata.attendees) formData.append('attendees', metadata.attendees);
-  if (metadata.meetingGoal) formData.append('meetingGoal', metadata.meetingGoal);
-  if (metadata.languagePreference) formData.append('languagePreference', metadata.languagePreference);
-  if (metadata.customPrompt) formData.append('customPrompt', metadata.customPrompt);
-
   // UI state
   isCurrentlySubmitting = true;
   btnSubmitRecap.disabled = true;
@@ -984,45 +978,24 @@ processForm.addEventListener('submit', async (e) => {
   processingCard.classList.remove('hidden');
 
   try {
-    let data;
-    if (audioFile.size > CHUNK_THRESHOLD) {
-      console.log(`[Upload] File size ${(audioFile.size / 1024 / 1024).toFixed(1)} MB exceeds ${CHUNK_THRESHOLD / 1024 / 1024} MB threshold. Using Chunked Upload...`);
-      data = await uploadAudioChunked(audioFile, metadata);
-    } else {
-      if (processingTitleText) processingTitleText.textContent = 'Hệ Thống Đang Xử Lý Audio...';
-      if (processingStepText) processingStepText.textContent = 'Đang tải lên và phân tích nội dung cuộc họp...';
-      if (processingProgressBar) processingProgressBar.style.width = '60%';
+    isUploading = true;
+    const job = await uploadAudio(audioFile, metadata);
+    isUploading = false;
+    followedJobId = job.id;
 
-      const res = await fetch('/api/meetings/process', {
-        method: 'POST',
-        body: formData,
-      });
-
-      if (res.status === 413) {
-        console.warn('[Upload] Received 413 Request Entity Too Large. Falling back to Chunked Upload...');
-        data = await uploadAudioChunked(audioFile, metadata);
-      } else {
-        data = await parseJsonResponse(res, 'Tạo bản tóm tắt cuộc họp thất bại');
-      }
+    // Server đã giữ file âm thanh, AI lỗi vẫn thử lại được: bản nháp trên máy hết nhiệm vụ.
+    if (!isUploadMode) await releaseSentRecording();
+    if (processingTitleText) processingTitleText.textContent = 'Đã Nhận Bản Ghi, Đang Tạo Biên Bản...';
+    if (processingStepText) {
+      processingStepText.textContent = 'Họp dài có thể mất 5–15 phút. Bạn có thể đóng trang, biên bản sẽ tự có trong danh sách.';
     }
+    if (processingProgressBar) processingProgressBar.style.width = '100%';
 
-    if (!data || data.error) {
-      if (data && data.needLogin) {
-        currentUser = null;
-        loginModal.classList.remove('hidden');
-      }
-      throw new Error((data && data.error) || 'Xử lý thất bại');
-    }
-
+    await followJob(job.id);
     showToast('Tạo bản tóm tắt cuộc họp thành công!');
-    // Chỉ xoá bản nháp của chính âm thanh vừa gửi, không đụng bản nháp khác đang chờ khôi phục.
-    if (!isUploadMode && clearCurrentDraft) {
-      await clearCurrentDraft();
-      clearCurrentDraft = null;
-    }
-    if (draftRecoveryBanner) draftRecoveryBanner.classList.add('hidden');
     await loadMeetings();
-    viewMeeting(data.meeting.id);
+    // Người dùng đang xem biên bản khác thì không kéo họ đi.
+    if (!uploadSection.classList.contains('hidden')) viewMeeting(job.id);
   } catch (err) {
     console.error('Processing failed:', err);
     if (err.needLogin) {
@@ -1032,101 +1005,199 @@ processForm.addEventListener('submit', async (e) => {
     showToast(err.message || 'Lỗi khi xử lý audio bằng AI', true);
   } finally {
     isCurrentlySubmitting = false;
+    isUploading = false;
+    followedJobId = null;
     processingCard.classList.add('hidden');
     processForm.classList.remove('hidden');
     updateSubmitState();
+    refreshJobs();
   }
 });
 
 // Chunked Upload Helper to bypass Cloudflare 100MB body limit
-const CHUNK_SIZE = 20 * 1024 * 1024; // 20 MB per chunk
-const CHUNK_THRESHOLD = 50 * 1024 * 1024; // 50 MB threshold for chunking
+// Mảnh nhỏ để mạng yếu vẫn gửi kịp và đứt thì chỉ gửi lại một mảnh.
+const CHUNK_SIZE = 4 * 1024 * 1024;
+const CHUNK_TIMEOUT_MS = 120 * 1000;
+const RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 15000];
 
-async function uploadAudioChunked(audioFile, metadata) {
-  const totalChunks = Math.ceil(audioFile.size / CHUNK_SIZE);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function fetchWithTimeout(url, options, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Gửi lại cùng một mảnh là an toàn: server nhận ra uploadId đã nhận đủ và trả về đúng việc cũ.
+async function sendChunk(formData, onRetry) {
+  for (let attempt = 0; ; attempt++) {
+    const canRetry = attempt < RETRY_DELAYS_MS.length;
+    try {
+      const res = await fetchWithTimeout('/api/meetings/upload-chunk', { method: 'POST', body: formData }, CHUNK_TIMEOUT_MS);
+      const temporary = res.status >= 500 || res.status === 408 || res.status === 429;
+      if (!temporary || !canRetry) return await parseJsonResponse(res, 'Tải lên phân đoạn thất bại');
+    } catch (err) {
+      if (err.status || err.needLogin) throw err;
+      if (!canRetry) throw new Error('Mạng bị gián đoạn, chưa gửi được bản ghi. Vui lòng kiểm tra mạng rồi bấm gửi lại.');
+      console.warn('[Upload] Chunk failed, retrying...', err);
+    }
+    onRetry();
+    await sleep(RETRY_DELAYS_MS[attempt]);
+  }
+}
+
+// Gửi file lên server, xong khi server đã giữ trọn file và xếp việc tạo biên bản.
+async function uploadAudio(audioFile, metadata) {
+  const totalChunks = Math.max(1, Math.ceil(audioFile.size / CHUNK_SIZE));
   const uploadId = (typeof crypto !== 'undefined' && crypto.randomUUID)
     ? crypto.randomUUID()
     : 'up-' + Date.now() + '-' + Math.random().toString(36).slice(2, 9);
+  const sizeText = `${(audioFile.size / 1024 / 1024).toFixed(1)} MB`;
 
   if (processingTitleText) processingTitleText.textContent = 'Đang Tải Audio Lên Máy Chủ...';
 
-  let lastResult = null;
+  let data = null;
   for (let i = 0; i < totalChunks; i++) {
-    const start = i * CHUNK_SIZE;
-    const end = Math.min(start + CHUNK_SIZE, audioFile.size);
-    const chunkBlob = audioFile.slice(start, end);
     const percent = Math.round((i / totalChunks) * 100);
+    const showStep = (note = '') => {
+      if (processingStepText) processingStepText.textContent = `Đang tải lên: ${percent}% (${sizeText}). Đừng đóng trang.${note}`;
+    };
+    showStep();
+    if (processingProgressBar) processingProgressBar.style.width = `${Math.max(5, percent)}%`;
 
-    if (processingStepText) {
-      processingStepText.textContent = `Đang tải lên: ${percent}% (Phần ${i + 1}/${totalChunks} - ${(audioFile.size / 1024 / 1024).toFixed(1)} MB)...`;
-    }
-    if (processingProgressBar) {
-      processingProgressBar.style.width = `${Math.max(10, percent)}%`;
-    }
-
-    const chunkFormData = new FormData();
-    chunkFormData.append('uploadId', uploadId);
-    chunkFormData.append('chunkIndex', String(i));
-    chunkFormData.append('totalChunks', String(totalChunks));
-    chunkFormData.append('fileName', audioFile.name);
-    chunkFormData.append('chunk', chunkBlob, audioFile.name);
-
+    const formData = new FormData();
+    formData.append('async', '1');
+    formData.append('uploadId', uploadId);
+    formData.append('chunkIndex', String(i));
+    formData.append('totalChunks', String(totalChunks));
+    formData.append('fileName', audioFile.name);
     if (i === totalChunks - 1) {
-      // Final chunk carries meeting metadata
-      if (metadata.title) chunkFormData.append('title', metadata.title);
-      if (metadata.attendees) chunkFormData.append('attendees', metadata.attendees);
-      if (metadata.meetingGoal) chunkFormData.append('meetingGoal', metadata.meetingGoal);
-      if (metadata.languagePreference) chunkFormData.append('languagePreference', metadata.languagePreference);
-      if (metadata.customPrompt) chunkFormData.append('customPrompt', metadata.customPrompt);
-
-      if (processingTitleText) processingTitleText.textContent = 'Đang Nén Và Phân Tích Audio...';
-      if (processingStepText) processingStepText.textContent = 'Server đang nén audio bằng ffmpeg và phân tích nội dung cuộc họp...';
-      if (processingProgressBar) processingProgressBar.style.width = '95%';
-    }
-
-    let attempts = 0;
-    let success = false;
-    let chunkRes = null;
-
-    while (!success && attempts < 3) {
-      attempts++;
-      try {
-        chunkRes = await fetch('/api/meetings/upload-chunk', {
-          method: 'POST',
-          body: chunkFormData,
-        });
-        if (chunkRes.ok) {
-          success = true;
-        } else if (attempts < 3) {
-          console.warn(`[UploadChunk] Chunk ${i + 1} attempt ${attempts} failed with HTTP ${chunkRes.status}. Retrying...`);
-          await new Promise((r) => setTimeout(r, 1500));
-        }
-      } catch (netErr) {
-        if (attempts >= 3) throw netErr;
-        console.warn(`[UploadChunk] Network error on chunk ${i + 1}, retrying...`, netErr);
-        await new Promise((r) => setTimeout(r, 1500));
+      for (const [key, value] of Object.entries(metadata)) {
+        if (value) formData.append(key, value);
       }
     }
+    formData.append('chunk', audioFile.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE), audioFile.name);
 
-    if (!chunkRes) {
-      throw new Error(`Không thể tải lên phân đoạn ${i + 1}/${totalChunks}`);
+    data = await sendChunk(formData, () => showStep(' Mạng chập chờn, đang thử lại...'));
+    if (data.job) return data.job;
+  }
+  throw new Error('Máy chủ chưa xác nhận đã nhận bản ghi. Vui lòng bấm gửi lại.');
+}
+
+// Bản ghi đã nằm trên server: dọn đúng bản nháp của nó và đưa khung ghi âm về ban đầu.
+async function releaseSentRecording() {
+  if (clearCurrentDraft) {
+    await clearCurrentDraft();
+    clearCurrentDraft = null;
+  }
+  recordedAudioBlob = null;
+  recordedChunks = [];
+  recordedAudioContainer.classList.add('hidden');
+  recordTimer.textContent = '00:00';
+  recordStatusText.textContent = 'Bản ghi đã gửi. Sẵn sàng ghi âm mới.';
+  if (btnStartRecordText) btnStartRecordText.textContent = 'Bắt Đầu Ghi Âm';
+  if (draftRecoveryBanner) draftRecoveryBanner.classList.add('hidden');
+}
+
+// =========================================================================
+// Theo dõi việc tạo biên bản chạy ngầm trên server
+// =========================================================================
+
+const JOB_POLL_MS = 4000;
+let followedJobId = null; // việc vừa gửi, đang hiện ở khung xử lý chính
+let openJobIds = new Set();
+let jobsTimer = null;
+
+// Đợi một việc xong. Mất mạng tạm thời thì cứ hỏi lại, vì server vẫn đang làm.
+async function followJob(jobId) {
+  for (;;) {
+    await sleep(JOB_POLL_MS);
+    let job;
+    try {
+      const res = await fetchWithTimeout(`/api/jobs/${jobId}`, {}, 20000);
+      job = (await parseJsonResponse(res, 'Không đọc được tiến độ')).job;
+    } catch (err) {
+      if (err.needLogin || err.status === 404) throw err;
+      console.warn('[Jobs] Poll failed, will retry:', err);
+      continue;
     }
-
-    const data = await parseJsonResponse(chunkRes, 'Tải lên phân đoạn thất bại');
-    if (data.error) {
-      if (data.needLogin) {
-        currentUser = null;
-        loginModal.classList.remove('hidden');
-      }
-      throw new Error(data.error);
-    }
-
-    if (i === totalChunks - 1) {
-      lastResult = data;
+    if (job.status === 'done') return;
+    if (job.status === 'error' || job.status === 'dismissed') {
+      throw new Error('AI chưa tạo được biên bản. Bản ghi vẫn còn trên máy chủ, bấm "Thử lại" ở khung phía trên.');
     }
   }
+}
 
-  return lastResult;
+async function refreshJobs() {
+  clearTimeout(jobsTimer);
+  if (!currentUser) return;
+  let jobs;
+  try {
+    const res = await fetchWithTimeout('/api/jobs', {}, 20000);
+    jobs = (await parseJsonResponse(res, 'Không đọc được tiến độ')).jobs || [];
+  } catch (err) {
+    if (!err.needLogin) jobsTimer = setTimeout(refreshJobs, JOB_POLL_MS * 3);
+    return;
+  }
+
+  const visible = jobs.filter((job) => job.id !== followedJobId);
+  const active = visible.filter((job) => job.status !== 'error');
+  const stillOpen = new Set(jobs.map((job) => job.id));
+  const finished = [...openJobIds].some((id) => !stillOpen.has(id) && id !== followedJobId);
+  openJobIds = new Set(visible.map((job) => job.id));
+  renderJobs(visible);
+
+  if (active.length > 0) jobsTimer = setTimeout(refreshJobs, JOB_POLL_MS * 2);
+  if (finished) {
+    showToast('Biên bản đã sẵn sàng trong danh sách.');
+    loadMeetings();
+  }
+}
+
+function renderJobs(jobs) {
+  if (!jobsPanel) return;
+  jobsPanel.classList.toggle('hidden', jobs.length === 0);
+  jobsPanel.innerHTML = jobs.map((job) => {
+    const failed = job.status === 'error';
+    const time = new Date(job.createdAt).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
+    const state = failed
+      ? 'AI chưa tạo được biên bản. Bản ghi vẫn còn trên máy chủ.'
+      : job.status === 'queued' ? 'Đang chờ tới lượt xử lý...' : 'Đang tạo biên bản, họp dài có thể mất 5–15 phút...';
+    const actions = failed
+      ? `<div class="flex items-center space-x-2 shrink-0">
+           <button type="button" data-job="${escapeHtml(job.id)}" data-action="retry" class="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg text-xs cursor-pointer">Thử lại</button>
+           <button type="button" data-job="${escapeHtml(job.id)}" data-action="dismiss" class="px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 rounded-lg text-xs cursor-pointer">Ẩn</button>
+         </div>`
+      : '';
+    return `<div class="p-3.5 border rounded-xl flex items-center justify-between gap-3 text-xs ${failed ? 'bg-red-50 border-red-200' : 'bg-blue-50 border-blue-200'}">
+        <div class="min-w-0">
+          <span class="font-semibold text-slate-800 block truncate">${escapeHtml(job.title)}</span>
+          <span class="text-slate-500 block">${escapeHtml(time)} · ${escapeHtml(state)}</span>
+        </div>${actions}
+      </div>`;
+  }).join('');
+}
+
+if (jobsPanel) {
+  jobsPanel.addEventListener('click', async (e) => {
+    const button = e.target.closest('button[data-job]');
+    if (!button) return;
+    const { job, action } = button.dataset;
+    if (action === 'dismiss' && !confirm('Ẩn bản ghi này? Bạn sẽ không thử lại được từ đây nữa.')) return;
+    button.disabled = true;
+    try {
+      const res = await fetch(`/api/jobs/${job}/${action}`, { method: 'POST' });
+      await parseJsonResponse(res, 'Thao tác thất bại');
+      if (action === 'dismiss') openJobIds.delete(job);
+    } catch (err) {
+      showToast(err.message || 'Thao tác thất bại', true);
+    }
+    refreshJobs();
+  });
 }
 
 // =========================================================================

@@ -12,6 +12,7 @@ import { generateMeetingExcel } from './services/excel.js';
 import { generateMeetingWord } from './services/word.js';
 import { processAudioToRecap } from './services/agy.js';
 import { compressAudio } from './services/audio.js';
+import { JobManager, type JobOptions, type RecapJob } from './services/jobs.js';
 import {
   pushMeetingToOdoo,
   signSessionToken,
@@ -34,7 +35,7 @@ import {
   saveMeeting,
   toggleActionItem,
 } from './services/storage.js';
-import type { MeetingRecord, UserSession } from './types.js';
+import type { UserSession } from './types.js';
 import { formatMeetingToMarkdown } from './utils/formatters.js';
 
 const app = new Hono();
@@ -46,6 +47,14 @@ app.use('*', cors({ origin: (origin) => origin, credentials: true }));
 // Initialize local storage directories & legacy migration to UID 145
 await initStorage();
 await migrateLegacyMeetings(145);
+
+const jobs = new JobManager({
+  usersDir: config.usersDir,
+  compress: compressAudio,
+  analyze: processAudioToRecap,
+  save: saveMeeting,
+});
+await jobs.resume();
 
 /**
  * Helper to retrieve authenticated user session from cookie.
@@ -411,8 +420,44 @@ app.get('/api/meetings/:id/audio', async (c) => {
   }
 });
 
+function textField(body: Record<string, unknown>, key: string): string {
+  const value = body[key];
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function readJobOptions(body: Record<string, unknown>): JobOptions {
+  const rawLang = textField(body, 'languagePreference') || textField(body, 'language');
+  return {
+    title: textField(body, 'title') || undefined,
+    customPrompt: textField(body, 'customPrompt') || undefined,
+    attendees: textField(body, 'attendees') || undefined,
+    meetingGoal: textField(body, 'meetingGoal') || undefined,
+    languagePreference: (['auto', 'en', 'vi', 'bilingual'].includes(rawLang)
+      ? rawLang
+      : 'auto') as JobOptions['languagePreference'],
+  };
+}
+
+function publicJob(job: RecapJob) {
+  const { id, status, error, fileName, options, createdAt, updatedAt } = job;
+  return { id, status, error, title: options.title || fileName, createdAt, updatedAt };
+}
+
 /**
- * Upload and process audio file with AGY -> isolated to authenticated user
+ * Trang bản mới gửi async=1: trả lời ngay rồi trang tự hỏi tiến độ.
+ * Trang bản cũ còn mở chưa biết cách đó nên vẫn được đợi tới khi có biên bản.
+ */
+async function respondWithJob(c: Context, job: RecapJob, isAsync: boolean) {
+  if (isAsync) return c.json({ success: true, job: publicJob(job) }, 202);
+  const finished = await jobs.waitFor(job);
+  if (finished.status !== 'done') {
+    return c.json({ error: finished.error ?? 'Xử lý thất bại' }, 500);
+  }
+  return c.json({ success: true, meeting: await getMeeting(finished.id, finished.ownerId) });
+}
+
+/**
+ * Upload a whole audio file in one request -> isolated to authenticated user
  */
 app.post('/api/meetings/process', async (c) => {
   const session = getSession(c);
@@ -423,80 +468,32 @@ app.post('/api/meetings/process', async (c) => {
   try {
     const body = await c.req.parseBody();
     const file = body['audio'];
-    const customTitle = typeof body['title'] === 'string' ? body['title'].trim() : '';
-    const customPrompt = typeof body['customPrompt'] === 'string' ? body['customPrompt'].trim() : '';
-
-    const attendeesRaw = typeof body['attendees'] === 'string' ? body['attendees'].trim() : '';
-    const meetingGoal = typeof body['meetingGoal'] === 'string' ? body['meetingGoal'].trim() : '';
-    const rawLang = typeof body['languagePreference'] === 'string'
-      ? body['languagePreference'].trim()
-      : typeof body['language'] === 'string'
-      ? body['language'].trim()
-      : 'auto';
-    const languagePreference = (['auto', 'en', 'vi', 'bilingual'].includes(rawLang) ? rawLang : 'auto') as
-      | 'auto'
-      | 'en'
-      | 'vi'
-      | 'bilingual';
-
     if (!file || !(file instanceof File)) {
       return c.json({ error: 'No audio file provided or invalid file format' }, 400);
     }
 
     const ext = path.extname(file.name) || '.webm';
-    const allowedExts = ['.mp3', '.wav', '.m4a', '.webm', '.ogg', '.flac', '.aac', '.weba'];
-    if (!allowedExts.includes(ext.toLowerCase())) {
+    if (!ALLOWED_AUDIO_EXTS.includes(ext.toLowerCase())) {
       return c.json({ error: `Unsupported audio extension: ${ext}` }, 400);
     }
 
     const meetingId = crypto.randomUUID();
-    const safeBaseName = path.basename(file.name, ext).replace(/[^a-zA-Z0-9_-]/g, '_');
-    const audioFileName = `${meetingId}-${safeBaseName}${ext}`;
-
-    const dirs = getUserDirs(session.uid);
+    const audioFileName = buildAudioFileName(meetingId, file.name, ext);
     await initStorage(session.uid);
-    const destinationPath = path.join(dirs.uploadsDir, audioFileName);
+    await fs.writeFile(
+      path.join(getUserDirs(session.uid).uploadsDir, audioFileName),
+      Buffer.from(await file.arrayBuffer()),
+    );
 
-    // Save audio file locally in user directory
-    const arrayBuffer = await file.arrayBuffer();
-    await fs.writeFile(destinationPath, Buffer.from(arrayBuffer));
-
-    // Compress audio locally with ffmpeg before sending to AI
-    const compressionResult = await compressAudio(destinationPath);
-    const finalAudioPath = compressionResult.audioPath;
-    const finalAudioFileName = path.basename(finalAudioPath);
-    const finalMimeType = compressionResult.mimeType;
-
-    console.log(`[API] Processing audio file for user ${session.name} (${session.uid}): ${finalAudioFileName} (${finalMimeType}, language: ${languagePreference})`);
-
-    // AI analyzes the audio (Gemini or AGY)
-    const recapData = await processAudioToRecap({
-      filePath: finalAudioPath,
-      mimeType: finalMimeType,
-      displayName: file.name,
-      customPrompt: customPrompt || undefined,
-      attendees: attendeesRaw || undefined,
-      meetingGoal: meetingGoal || undefined,
-      languagePreference,
-    });
-
-    const record: MeetingRecord = {
+    const job = await jobs.create({
       id: meetingId,
-      title: customTitle || recapData.title || file.name,
-      createdAt: new Date().toISOString(),
       ownerId: session.uid,
       ownerEmail: session.email,
-      audioFileName: finalAudioFileName,
-      audioMimeType: finalMimeType,
-      recap: recapData,
-    };
-
-    await saveMeeting(record, session.uid);
-
-    return c.json({
-      success: true,
-      meeting: record,
+      fileName: file.name,
+      audioFileName,
+      options: readJobOptions(body),
     });
+    return respondWithJob(c, job, body['async'] === '1');
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown processing error';
     console.error('[API] Processing error:', err);
@@ -504,9 +501,56 @@ app.post('/api/meetings/process', async (c) => {
   }
 });
 
+const ALLOWED_AUDIO_EXTS = ['.mp3', '.wav', '.m4a', '.webm', '.ogg', '.flac', '.aac', '.weba'];
+
+function buildAudioFileName(meetingId: string, fileName: string, ext: string): string {
+  const safeBaseName = path.basename(fileName, ext).replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `${meetingId}-${safeBaseName}${ext}`;
+}
+
+/** Các lần ghép file đang chạy, để mảnh cuối gửi trùng không tạo ra hai biên bản. */
+const assembling = new Map<string, Promise<RecapJob>>();
+
+async function assembleUpload(
+  session: UserSession,
+  uploadId: string,
+  totalChunks: number,
+  fileName: string,
+  options: JobOptions,
+): Promise<RecapJob> {
+  const dirs = getUserDirs(session.uid);
+  const chunkDir = path.join(dirs.chunksDir, uploadId);
+  const ext = path.extname(fileName) || '.mp3';
+  const meetingId = crypto.randomUUID();
+  const audioFileName = buildAudioFileName(meetingId, fileName, ext);
+
+  console.log(`[UploadChunk] Assembling ${totalChunks} chunks into ${audioFileName}...`);
+  const writeHandle = await fs.open(path.join(dirs.uploadsDir, audioFileName), 'w');
+  try {
+    for (let i = 0; i < totalChunks; i++) {
+      await writeHandle.writeFile(await fs.readFile(path.join(chunkDir, `part_${i}`)));
+    }
+  } finally {
+    await writeHandle.close();
+  }
+
+  const job = await jobs.create({
+    id: meetingId,
+    uploadId,
+    ownerId: session.uid,
+    ownerEmail: session.email,
+    fileName,
+    audioFileName,
+    options,
+  });
+  // Chỉ xoá các mảnh khi việc đã được ghi nhận, để lỗi giữa chừng vẫn gửi lại được.
+  await fs.rm(chunkDir, { recursive: true, force: true }).catch(() => {});
+  return job;
+}
+
 /**
  * Upload audio in chunks (bypassing Cloudflare 100MB body size limit).
- * When the final chunk arrives, chunks are assembled, compressed with ffmpeg, and processed.
+ * Gửi lại cùng một mảnh bao nhiêu lần cũng an toàn: uploadId đã thành việc thì trả lại đúng việc đó.
  */
 app.post('/api/meetings/upload-chunk', async (c) => {
   const session = getSession(c);
@@ -516,126 +560,88 @@ app.post('/api/meetings/upload-chunk', async (c) => {
 
   try {
     const body = await c.req.parseBody();
-    const uploadId = typeof body['uploadId'] === 'string' ? body['uploadId'].trim() : '';
+    const uploadId = textField(body, 'uploadId');
     const chunkIndex = Number(body['chunkIndex']);
     const totalChunks = Number(body['totalChunks']);
-    const fileName = typeof body['fileName'] === 'string' ? body['fileName'].trim() : 'meeting.mp3';
+    const fileName = textField(body, 'fileName') || 'meeting.mp3';
     const chunk = body['chunk'];
+    const isAsync = body['async'] === '1';
 
-    if (!uploadId || isNaN(chunkIndex) || isNaN(totalChunks) || totalChunks <= 0 || chunkIndex < 0 || chunkIndex >= totalChunks) {
+    if (
+      !/^[A-Za-z0-9-]{8,64}$/.test(uploadId) ||
+      !Number.isInteger(chunkIndex) || !Number.isInteger(totalChunks) ||
+      totalChunks <= 0 || chunkIndex < 0 || chunkIndex >= totalChunks
+    ) {
       return c.json({ error: 'Invalid chunk parameters' }, 400);
     }
+    if (!ALLOWED_AUDIO_EXTS.includes((path.extname(fileName) || '.mp3').toLowerCase())) {
+      return c.json({ error: `Unsupported audio extension: ${path.extname(fileName)}` }, 400);
+    }
+
+    const uploadKey = `${session.uid}/${uploadId}`;
+    const existing = jobs.findByUpload(uploadId, session.uid) ?? (await assembling.get(uploadKey));
+    if (existing) return respondWithJob(c, existing, isAsync);
 
     if (!chunk || !(chunk instanceof File)) {
       return c.json({ error: 'Missing or invalid audio chunk' }, 400);
     }
 
-    const dirs = getUserDirs(session.uid);
     await initStorage(session.uid);
-    const chunkDir = path.join(dirs.chunksDir, uploadId);
+    const chunkDir = path.join(getUserDirs(session.uid).chunksDir, uploadId);
     await fs.mkdir(chunkDir, { recursive: true });
-
-    const chunkPath = path.join(chunkDir, `part_${chunkIndex}`);
-    const chunkBuffer = await chunk.arrayBuffer();
-    await fs.writeFile(chunkPath, Buffer.from(chunkBuffer));
+    await fs.writeFile(path.join(chunkDir, `part_${chunkIndex}`), Buffer.from(await chunk.arrayBuffer()));
 
     // If more chunks are expected, respond with progress acknowledgment
     if (chunkIndex < totalChunks - 1) {
-      return c.json({
-        success: true,
-        uploadedChunk: chunkIndex,
-        totalChunks,
-        status: 'uploading',
-      });
+      return c.json({ success: true, uploadedChunk: chunkIndex, totalChunks, status: 'uploading' });
     }
 
     // All chunks received - verify every chunk exists
     for (let i = 0; i < totalChunks; i++) {
-      const partPath = path.join(chunkDir, `part_${i}`);
-      const partStat = await fs.stat(partPath).catch(() => null);
+      const partStat = await fs.stat(path.join(chunkDir, `part_${i}`)).catch(() => null);
       if (!partStat || partStat.size === 0) {
         return c.json({ error: `Thiếu phân đoạn ${i + 1}/${totalChunks}. Vui lòng thử lại.` }, 400);
       }
     }
 
-    // Assemble all chunks into destination audio file
-    const ext = path.extname(fileName) || '.mp3';
-    const meetingId = crypto.randomUUID();
-    const safeBaseName = path.basename(fileName, ext).replace(/[^a-zA-Z0-9_-]/g, '_');
-    const assembledFileName = `${meetingId}-${safeBaseName}${ext}`;
-    const destinationPath = path.join(dirs.uploadsDir, assembledFileName);
-
-    console.log(`[UploadChunk] Assembling ${totalChunks} chunks into ${assembledFileName}...`);
-    const writeHandle = await fs.open(destinationPath, 'w');
-    try {
-      for (let i = 0; i < totalChunks; i++) {
-        const partPath = path.join(chunkDir, `part_${i}`);
-        const buf = await fs.readFile(partPath);
-        await writeHandle.write(buf);
-      }
-    } finally {
-      await writeHandle.close();
+    let pending = assembling.get(uploadKey);
+    if (!pending) {
+      pending = assembleUpload(session, uploadId, totalChunks, fileName, readJobOptions(body));
+      assembling.set(uploadKey, pending);
+      pending.finally(() => assembling.delete(uploadKey)).catch(() => {});
     }
-
-    // Clean up temporary chunk parts
-    await fs.rm(chunkDir, { recursive: true, force: true }).catch(() => {});
-
-    // Compress assembled audio with ffmpeg
-    const compressionResult = await compressAudio(destinationPath);
-    const finalAudioPath = compressionResult.audioPath;
-    const finalAudioFileName = path.basename(finalAudioPath);
-    const finalMimeType = compressionResult.mimeType;
-
-    // Metadata
-    const customTitle = typeof body['title'] === 'string' ? body['title'].trim() : '';
-    const customPrompt = typeof body['customPrompt'] === 'string' ? body['customPrompt'].trim() : '';
-    const attendeesRaw = typeof body['attendees'] === 'string' ? body['attendees'].trim() : '';
-    const meetingGoal = typeof body['meetingGoal'] === 'string' ? body['meetingGoal'].trim() : '';
-    const rawLang = typeof body['languagePreference'] === 'string'
-      ? body['languagePreference'].trim()
-      : typeof body['language'] === 'string'
-      ? body['language'].trim()
-      : 'auto';
-    const languagePreference = (['auto', 'en', 'vi', 'bilingual'].includes(rawLang) ? rawLang : 'auto') as
-      | 'auto'
-      | 'en'
-      | 'vi'
-      | 'bilingual';
-
-    console.log(`[UploadChunk] Processing assembled audio for user ${session.name} (${session.uid}): ${finalAudioFileName} (${finalMimeType})`);
-
-    const recapData = await processAudioToRecap({
-      filePath: finalAudioPath,
-      mimeType: finalMimeType,
-      displayName: fileName,
-      customPrompt: customPrompt || undefined,
-      attendees: attendeesRaw || undefined,
-      meetingGoal: meetingGoal || undefined,
-      languagePreference,
-    });
-
-    const record: MeetingRecord = {
-      id: meetingId,
-      title: customTitle || recapData.title || fileName,
-      createdAt: new Date().toISOString(),
-      ownerId: session.uid,
-      ownerEmail: session.email,
-      audioFileName: finalAudioFileName,
-      audioMimeType: finalMimeType,
-      recap: recapData,
-    };
-
-    await saveMeeting(record, session.uid);
-
-    return c.json({
-      success: true,
-      meeting: record,
-    });
+    return respondWithJob(c, await pending, isAsync);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown chunk upload error';
     console.error('[UploadChunk] Error:', err);
     return c.json({ error: message }, 500);
   }
+});
+
+/**
+ * Tiến độ tạo biên bản
+ */
+app.get('/api/jobs', (c) => {
+  const session = getSession(c);
+  if (!session) return c.json({ error: 'Vui lòng đăng nhập tài khoản Odoo.', needLogin: true }, 401);
+  return c.json({ jobs: jobs.listOpen(session.uid).map(publicJob) });
+});
+
+app.get('/api/jobs/:id', (c) => {
+  const session = getSession(c);
+  if (!session) return c.json({ error: 'Vui lòng đăng nhập tài khoản Odoo.', needLogin: true }, 401);
+  const job = jobs.get(c.req.param('id'), session.uid);
+  return job ? c.json({ job: publicJob(job) }) : c.json({ error: 'Không tìm thấy bản ghi đang xử lý.' }, 404);
+});
+
+app.post('/api/jobs/:id/:action{retry|dismiss}', async (c) => {
+  const session = getSession(c);
+  if (!session) return c.json({ error: 'Vui lòng đăng nhập tài khoản Odoo.', needLogin: true }, 401);
+  const id = c.req.param('id');
+  const job = c.req.param('action') === 'retry'
+    ? await jobs.retry(id, session.uid)
+    : await jobs.dismiss(id, session.uid);
+  return job ? c.json({ job: publicJob(job) }) : c.json({ error: 'Không tìm thấy bản ghi đang xử lý.' }, 404);
 });
 
 /**

@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { config } from '../config.js';
 import type { MeetingRecapData } from '../types.js';
@@ -232,32 +233,61 @@ async function runAgyBridge(prompt: string, model: string): Promise<AgyExecution
     throw new Error('AGY bridge is not configured. Set AGY_BRIDGE_URL and AGY_BRIDGE_TOKEN.');
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), config.agyTimeoutMs + 10_000);
+  const response = await postJson(
+    config.agyBridgeUrl,
+    config.agyBridgeToken,
+    { prompt, model, timeoutMs: config.agyTimeoutMs },
+    config.agyTimeoutMs + 20_000, // bridge tự dừng AGY sau timeout + 10 giây, chờ nó báo lỗi trước
+  );
+  let body: { output?: string; stderr?: string; error?: string } | null = null;
   try {
-    const response = await fetch(config.agyBridgeUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${config.agyBridgeToken}`,
-      },
-      body: JSON.stringify({
-        prompt,
-        model,
-        timeoutMs: config.agyTimeoutMs,
-      }),
-      signal: controller.signal,
-    });
-    const body = (await response.json().catch(() => null)) as
-      | { output?: string; stderr?: string; error?: string }
-      | null;
-    if (!response.ok || !body?.output) {
-      throw new Error(body?.error || `AGY bridge returned HTTP ${response.status}.`);
-    }
-    return { output: body.output, stderr: body.stderr ?? '' };
-  } finally {
-    clearTimeout(timeout);
+    body = JSON.parse(response.text);
+  } catch {}
+  if (response.status !== 200 || !body?.output) {
+    throw new Error(body?.error || `AGY bridge returned HTTP ${response.status}.`);
   }
+  return { output: body.output, stderr: body.stderr ?? '' };
+}
+
+/**
+ * Dùng node:http thay cho fetch: fetch của Node tự ngắt nếu 300 giây chưa có header trả về,
+ * trong khi bridge chỉ trả lời khi AGY xong và họp dài có thể vượt mốc đó.
+ */
+export function postJson(
+  url: string,
+  token: string,
+  payload: unknown,
+  timeoutMs: number,
+): Promise<{ status: number; text: string }> {
+  return new Promise((resolve, reject) => {
+    const data = Buffer.from(JSON.stringify(payload));
+    const request = http.request(
+      url,
+      {
+        method: 'POST',
+        agent: false,
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': data.length,
+          Authorization: `Bearer ${token}`,
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+      },
+      (response) => {
+        let text = '';
+        response.setEncoding('utf8');
+        response.on('data', (chunk: string) => { text += chunk; });
+        response.on('end', () => resolve({ status: response.statusCode ?? 0, text }));
+        response.on('error', reject);
+      },
+    );
+    request.on('socket', (socket) => socket.setKeepAlive(true, 30_000));
+    request.on('error', (error) =>
+      reject(error.name === 'AbortError' || error.name === 'TimeoutError'
+        ? new Error(`AGY bridge timed out after ${Math.round(timeoutMs / 1000)} seconds.`)
+        : error));
+    request.end(data);
+  });
 }
 
 async function runAgy(prompt: string, model: string): Promise<AgyExecution> {
