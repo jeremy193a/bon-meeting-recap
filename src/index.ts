@@ -10,8 +10,8 @@ import path from 'node:path';
 import { config } from './config.js';
 import { generateMeetingExcel } from './services/excel.js';
 import { generateMeetingWord } from './services/word.js';
-import { processAudioToRecap } from './services/agy.js';
 import { compressAudio } from './services/audio.js';
+import { analyzeRecording } from './services/long-audio.js';
 import { JobManager, type JobOptions, type RecapJob } from './services/jobs.js';
 import {
   pushMeetingToOdoo,
@@ -51,7 +51,7 @@ await migrateLegacyMeetings(145);
 const jobs = new JobManager({
   usersDir: config.usersDir,
   compress: compressAudio,
-  analyze: processAudioToRecap,
+  analyze: (options) => analyzeRecording(options),
   save: saveMeeting,
 });
 await jobs.resume();

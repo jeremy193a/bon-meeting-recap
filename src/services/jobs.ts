@@ -1,8 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { MeetingRecapData, MeetingRecord } from '../types.js';
-import type { ProcessAudioOptions } from './agy.js';
 import type { CompressResult } from './audio.js';
+import type { AnalyzeRecordingOptions } from './long-audio.js';
 
 /**
  * Hàng đợi tạo biên bản chạy ngầm.
@@ -47,7 +47,7 @@ export type NewJob = Pick<
 export interface JobDeps {
   usersDir: string;
   compress: (inputPath: string) => Promise<CompressResult>;
-  analyze: (options: ProcessAudioOptions) => Promise<MeetingRecapData>;
+  analyze: (options: AnalyzeRecordingOptions) => Promise<MeetingRecapData>;
   save: (record: MeetingRecord, userId: number) => Promise<void>;
   concurrency?: number;
 }
@@ -145,7 +145,10 @@ export class JobManager {
   /** Ẩn một việc lỗi khỏi màn hình. File âm thanh vẫn giữ trên server. */
   async dismiss(id: string, ownerId: number): Promise<RecapJob | null> {
     const job = this.get(id, ownerId);
-    if (job?.status === 'error') await this.update(job, { status: 'dismissed' });
+    if (job?.status === 'error') {
+      await this.update(job, { status: 'dismissed' });
+      await this.removeWorkDir(job);
+    }
     return job;
   }
 
@@ -159,6 +162,16 @@ export class JobManager {
 
   private userPath(job: RecapJob, ...parts: string[]): string {
     return path.join(this.deps.usersDir, String(job.ownerId), ...parts);
+  }
+
+  /** Nơi giữ các đoạn đã nghe xong; việc lỗi vẫn giữ lại để "Thử lại" không phải nghe từ đầu. */
+  private workDir(job: RecapJob): string {
+    return this.userPath(job, 'segments', job.id);
+  }
+
+  private async removeWorkDir(job: RecapJob): Promise<void> {
+    await fs.rm(this.workDir(job), { recursive: true, force: true })
+      .catch((err) => console.warn(`[Jobs] Cannot clean segments of ${job.id}:`, err));
   }
 
   private async persist(job: RecapJob): Promise<void> {
@@ -224,6 +237,7 @@ export class JobManager {
         attendees,
         meetingGoal,
         languagePreference,
+        workDir: this.workDir(job),
       });
 
       await this.deps.save(
@@ -240,6 +254,7 @@ export class JobManager {
         job.ownerId,
       );
       await this.update(job, { status: 'done' });
+      await this.removeWorkDir(job);
       console.log(`[Jobs] ${job.id} done`);
     } catch (err) {
       console.error(`[Jobs] ${job.id} failed:`, err);

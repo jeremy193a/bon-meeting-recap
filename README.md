@@ -3,6 +3,8 @@
 Ứng dụng tạo biên bản họp, Action Items, trích đoạn đối thoại và transcript từ file audio. 
 Hệ thống xử lý audio qua **AGY CLI** (model `gemini-4-hydrogen-low`, dự phòng `gemini-4-hydrogen-medium`).
 
+Bản ghi dài hơn 20 phút được cắt thành đoạn khoảng 20 phút, nghe từng đoạn (đoạn nào lời thoại dừng quá sớm thì nghe lại) rồi gộp thành một biên bản. Các đoạn đã nghe nằm ở `data/users/<uid>/segments/<id>` tới khi xong, nên bấm "Thử lại" không phải nghe từ đầu.
+
 ## Cấu hình
 
 1. Sao chép file cấu hình: `copy .env.example .env` (hoặc `cp .env.example .env`)

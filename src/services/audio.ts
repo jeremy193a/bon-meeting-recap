@@ -139,3 +139,45 @@ export async function compressAudio(inputPath: string): Promise<CompressResult> 
     };
   }
 }
+
+/** Độ dài file tính bằng giây; null nếu file không ghi độ dài hoặc không đọc được. */
+export async function probeDuration(filePath: string): Promise<number | null> {
+  try {
+    const { stdout } = await execFileAsync('ffprobe', [
+      '-v', 'fatal',
+      '-show_entries', 'format=duration',
+      '-of', 'csv=p=0',
+      filePath,
+    ]);
+    const seconds = Number.parseFloat(stdout);
+    return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Cắt một đoạn ra MP3 riêng. Ghi qua file tạm để file đích luôn là đoạn đã cắt trọn vẹn. */
+export async function cutAudio(
+  inputPath: string,
+  outputPath: string,
+  startSeconds: number,
+  durationSeconds: number,
+): Promise<void> {
+  const tempPath = `${outputPath}.tmp`;
+  await execFileAsync('ffmpeg', [
+    '-nostdin',
+    '-nostats',
+    '-v', 'fatal',
+    '-y',
+    '-ss', String(startSeconds),
+    '-i', inputPath,
+    '-t', String(durationSeconds),
+    '-vn',
+    '-ar', '16000',
+    '-ac', '1',
+    '-b:a', '48k',
+    '-f', 'mp3',
+    tempPath,
+  ], { maxBuffer: 16 * 1024 * 1024 });
+  await fs.rename(tempPath, outputPath);
+}
