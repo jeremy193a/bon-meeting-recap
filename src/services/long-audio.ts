@@ -90,9 +90,11 @@ async function listen(options: ProcessAudioOptions, durationSeconds: number, dep
   return best!.recap;
 }
 
-/** AI gộp mà làm rơi quá nửa số mục thì dùng nguyên danh sách của các phần: thà trùng còn hơn mất. */
+/** Các phần hiếm khi trùng việc, nên AI gộp mà còn dưới 70% số mục là đã làm rơi: dùng nguyên danh sách các phần. */
+const MIN_KEPT = 0.7;
+
 function keepItems<T>(merged: T[] | undefined, all: T[]): T[] {
-  return merged && merged.length * 2 >= all.length ? merged : all;
+  return merged && merged.length >= all.length * MIN_KEPT ? merged : all;
 }
 
 function combine(parts: RecapPart[], merged: MeetingRecapData, durationSeconds: number): MeetingRecapData {

@@ -98,15 +98,15 @@ test('một đoạn hỏng: báo lỗi, không mở thêm lượt AI; thử lạ
   assert.deepEqual(s.listens, [1, 2, 1, 1, 1, 1]);
 });
 
-test('AI gộp làm rơi quá nửa số việc thì giữ nguyên danh sách các phần', async () => {
+test('AI gộp còn dưới 70% số việc thì giữ nguyên danh sách các phần', async () => {
   const s = setup(2400, (index) => recap({
-    actionItems: [item(`a${index}`), item(`b${index}`)], decisions: [`q${index}`], topics: [{ title: 't', summary: '', keyPoints: [] }],
+    actionItems: [item(`a${index}`), item(`b${index}`)], decisions: [`q${index}`, `r${index}`], topics: [{ title: 't', summary: '', keyPoints: [] }],
     transcript: [line('19:00')],
   }));
-  s.setMerge(recap({ actionItems: [item('còn mỗi một')], decisions: ['gộp trùng'] }));
+  s.setMerge(recap({ actionItems: [item('còn một'), item('còn hai')], decisions: ['q0', 'r0', 'gộp trùng'] }));
   const result = await s.run();
   assert.deepEqual(result.actionItems.map((a) => a.task), ['a0', 'b0', 'a1', 'b1']);
-  assert.deepEqual(result.decisions, ['gộp trùng']);
+  assert.deepEqual(result.decisions, ['q0', 'r0', 'gộp trùng']);
   assert.equal(result.topics.length, 2);
 });
 

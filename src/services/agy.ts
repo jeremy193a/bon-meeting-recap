@@ -498,6 +498,8 @@ export async function mergeRecapParts(
     ? 'NGÔN NGỮ: viết theo ngôn ngữ chính của dữ liệu trong file, không dịch. Trường "language" là "vi" hoặc "en".'
     : buildLanguageRule(options.languagePreference);
 
+  const count = (key: 'actionItems' | 'decisions') => parts.reduce((sum, { recap }) => sum + recap[key].length, 0);
+
   const prompt = `Bạn là thư ký cuộc họp chuyên nghiệp.
 
 Hãy đọc file JSON cục bộ sau: ${getAgyAudioPath(file)}
@@ -511,7 +513,8 @@ ${buildContext(options).join('\n')}
 
 YÊU CẦU NỘI DUNG:
 - executiveSummary bao quát toàn bộ các phần từ đầu tới cuối cuộc họp.
-- decisions, actionItems, openQuestions, risks: giữ đủ mọi mục, chỉ gộp mục trùng ý. Quyết định ở phần sau thay thế phần trước nếu mâu thuẫn. Câu hỏi đã được trả lời ở phần sau thì bỏ.
+- File có tổng cộng ${count('actionItems')} actionItems và ${count('decisions')} decisions. Giữ đủ mọi mục: chỉ gộp hai mục khi cùng nói về đúng một việc hoặc một quyết định; không gom nhiều việc khác nhau vào một mục, không bỏ mục vì thấy nhỏ. openQuestions và risks cũng vậy.
+- Quyết định ở phần sau thay thế phần trước nếu mâu thuẫn. Câu hỏi đã được trả lời ở phần sau thì bỏ.
 - topics: gộp chủ đề trùng, giữ theo thứ tự diễn ra.
 - Bỏ qua phần ghi "Không có lời nói".
 - Trả về duy nhất một JSON object hợp lệ, tuyệt đối không dùng Markdown bao bọc, đúng theo JSON Schema sau:
